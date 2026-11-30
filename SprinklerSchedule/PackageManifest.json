@@ -1,9 +1,10 @@
 {
   "packageName": "Sprinkler Schedule Manager",
   "author": "C Steele",
+  "version": "1.0.13",
   "minimumHEVersion": "2.4.0",
-  "dateReleased": "2025-02-22",
-  "releaseNotes": "v1.0.12 Parent Release / v1.0.18 Valve Child Release / v1.0.15 Switch Child Release.",
+  "dateReleased": "2026-11-30",
+  "releaseNotes": "v1.0.13 Parent Release / v1.0.19 Valve Child Release / v1.0.16 Switch Child Release.",
   "releaseNotesExtended": "A Parent/Child App to manage sprinkler valves with Start Time and Duration. Timelines can have a single valve or multiple in a group. Whatever the size of the Group, Start Time and Duration apply. ",
   "documentationLink": "https://www.hubitatcommunity.com/QuikRef/sprinklerScheduleManagerInfo/index.html",
   "communityLink": "https://community.hubitat.com/t/release-sprinkler-schedule-manager-app/149959/63",
@@ -15,8 +16,8 @@
       "location": "https://raw.githubusercontent.com/csteele-PD/Hubitat-public/master/SprinklerSchedule/SprinklerSchedule_parent.groovy",
       "required": true,
       "oauth": false, 
-      "primary": true,
-      "version": "1.0.12"
+      "primary": true
+      
     },
     {
       "name": "Sprinkler Valve Timetable",
@@ -26,17 +27,17 @@
       "required": true,
       "oauth": false,  
       "primary": false,
-      "version": "1.0.18"
+      "version": "1.0.19"
     },
     {
       "name": "Sprinkler Switch Timetable",
       "id": "19a256dd-94b2-40a5-90f1-05e7038515f8",
       "namespace": "csteele",
       "location": "https://raw.githubusercontent.com/csteele-PD/Hubitat-public/master/SprinklerSchedule/SprinklerSchedule_childS.groovy",
-      "required": true,
+      "required": false,
       "oauth": false,  
       "primary": false,
-      "version": "1.0.15"
+      "version": "1.0.16"
     }
   ],
   "drivers":[
