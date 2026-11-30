@@ -47,6 +47,9 @@ This code is licensed as follows:
  *
  *
  *
+ * csteele: v1.0.13	Use one child app for both valve drivers and switch relays.
+ *				 Migrate legacy switch timetables.
+ *				 Added "menu" to definition metadata.
  * csteele: v1.0.12	Add Overlap Check
  * csteele: v1.0.11	Add Soil Type
  * csteele: v1.0.10	cosmetic remove Horz Rule
@@ -66,13 +69,14 @@ This code is licensed as follows:
  *
  */
 
-	public static String version()      {  return "v1.0.12"  }
+	public static String version()      {  return "v1.0.13"  }
 
 definition(
 	name: "Sprinkler Schedule Manager",
 	namespace: "csteele",
 	author: "C Steele",
 	description: "Controls valves or switches to a timing schedule",
+	menu: "Apps", // Available options are: "Integrations", "Automations", or "Apps"
 	importUrl: "https://raw.githubusercontent.com/csteele-PD/Hubitat-public/refs/heads/master/SprinklerSchedule/SprinklerSchedule_parent.groovy",
 	documentationLink: "https://www.hubitatcommunity.com/QuikRef/sprinklerScheduleManagerInfo/index.html",
 	singleInstance: true,
@@ -87,7 +91,6 @@ preferences {
 
 }
 
-
 def mainPage() {
 	if (state.overlapHide == null) state.overlapHide = true
 	dynamicPage(name: "mainPage", title: "", install: true, uninstall: true, submitOnChange: true) {
@@ -96,21 +99,23 @@ def mainPage() {
 		if (state.appInstalled != 'COMPLETE') return installCheck()
 
 		section() {
-      	      app (name: "sprinklerTimetable",
-      	           appName: "Sprinkler Valve Timetable",
-      	           namespace: "csteele",
-      	           title: "Create New Sprinkler VALVE Schedule",
-      	           multiple: true)
+			app(name: "sprinklerTimetable",
+				appName: "Sprinkler Valve Timetable",
+				namespace: "csteele",
+				title: "Create New Sprinkler Timetable",
+				multiple: true)
 		}
-	
-		section() {
-      	      app (name: "sprinklerTimetable",
-      	           appName: "Sprinkler Switch Timetable",
-      	           namespace: "csteele",
-      	           title: "Create New Sprinkler SWITCH Schedule",
-      	           multiple: true)
+
+		def legacyTimetables = childApps.findAll { it.name == "Sprinkler Switch Timetable" }
+		if (legacyTimetables) {
+			section("Legacy Switch Timetables") {
+				legacyTimetables.each { child ->
+					href name: "legacySwitch${child.id}", url: "/installedapp/configure/${child.id}/main",
+						title: child.label ?: child.name
+				}
+			}
 		}
-	
+
 		section() {
 		  	input "advancedOption", "bool", title: "Display Options that become common to all Sprinkler Timetables.", required: false, defaultValue: false, submitOnChange: true
 			input name: "quickref", type: "hidden", title:"<a href='https://www.hubitatcommunity.com/QuikRef/sprinklerScheduleManagerInfo/index.html' target='_blank'>Quick Reference ${version()}</a>"
@@ -505,6 +510,7 @@ def initialize() {
 Helper/Handler functions
 -----------------------------------------------------------------------------
 */
+
 def installCheck(){      
 	state.appInstalled = app.getInstallationState() 
 	if(state.appInstalled != 'COMPLETE'){
@@ -551,14 +557,42 @@ void appButtonHandler(btn) {
 }
 
 
+String migrateSwitchTimetable(String sourceId, Map configuration) {
+	def source = childApps.find { it.id.toString() == sourceId && it.name == "Sprinkler Switch Timetable" }
+	if (source == null) throw new IllegalArgumentException("The source is not a legacy switch timetable of this manager.")
+
+	String destinationId = atomicState.switchMigrations?.get(sourceId)
+	def destination = childApps.find { it.id.toString() == destinationId && it.name == "Sprinkler Valve Timetable" }
+	if (destination == null) {
+		String label = "${configuration.label} (switch migration)"
+		destination = addChildApp("csteele", "Sprinkler Valve Timetable", label)
+		if (destination == null) throw new IllegalStateException("Hubitat did not create the unified timetable.")
+		destinationId = destination.id.toString()
+		// Record the copy before importing so a retry can finish configuring it.
+		if (atomicState.switchMigrations == null) atomicState.switchMigrations = [:]
+		atomicState.updateMapValue("switchMigrations", sourceId, destinationId)
+	}
+	if (!destination.importLegacySwitchTimetable(sourceId, configuration)) {
+		throw new IllegalStateException("The destination was already configured from another timetable.")
+	}
+	configureTimetableSensors(destination)
+	return destinationId
+}
+
+
+private void configureTimetableSensors(child) {
+	if (settings.outdoorTempDevice) child.setOutdoorTemp(settings.outdoorTempDevice, settings.maxOutdoorTemp)
+	if (settings.rainDeviceOutdoor) child.setOutdoorRain(settings.rainDeviceOutdoor, state.currentRainAttribute)
+}
+
+
 void childSetStates() {
 	getSoilTypeFromUSDA()
 	childApps.each {child ->
 		child.set2Month(state.month2month) 
 		child.set2DayGroup(state.dayGroup) 
 		child.setSoilType(state.defaultSoilType) 
-		if (outdoorTempDevice) { child.setOutdoorTemp(outdoorTempDevice, maxOutdoorTemp) }
-		if (rainDeviceOutdoor) { child.setOutdoorRain(rainDeviceOutdoor, state.currentRainAttribute) }
+		configureTimetableSensors(child)
 	}
 }
 
