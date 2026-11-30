@@ -14,25 +14,25 @@ This code is licensed as follows:
 	 	Copyright (c) 2022 Hubitat, Inc.  All Rights Reserved Bruce Ravenel 
 
 	BSD 3-Clause License
-	
+
 	Copyright (c) 2023, C Steele
 	Copyright (c) 2020, Matt Hammond
 	All rights reserved.
 	
 	Redistribution and use in source and binary forms, with or without
 	modification, are permitted provided that the following conditions are met:
-	
+
 	1. Redistributions of source code must retain the above copyright notice, this
 	   list of conditions and the following disclaimer.
-	
+
 	2. Redistributions in binary form must reproduce the above copyright notice,
 	   this list of conditions and the following disclaimer in the documentation
 	   and/or other materials provided with the distribution.
-	
+
 	3. Neither the name of the copyright holder nor the names of its
 	   contributors may be used to endorse or promote products derived from
 	   this software without specific prior written permission.
-	
+
 	THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
 	AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
 	IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
@@ -47,6 +47,9 @@ This code is licensed as follows:
  *
  *
  *
+ * csteele: v1.0.16	Allow migration again after the copied timetable is deleted.
+ *                       Return to the parent on Done when reviewing a migrated timetable.
+ *                       Copy legacy switch configurations to the unified timetable.
  * csteele: v1.0.15	Add Overlap Check
  * csteele: v1.0.14	Accept Soil Type from Parent
  * csteele: v1.0.13	Merge dayGroup tables ( displayTable() merged into displayDayGroups() )
@@ -73,7 +76,7 @@ This code is licensed as follows:
  *
  */
  
-	public static String version()      {  return "v1.0.15"  }
+	public static String version()      {  return "v1.0.16"  }
 
 definition(
 	name: "Sprinkler Switch Timetable",
@@ -93,7 +96,9 @@ preferences {
 
 def main(){
 	init(1) 	// during first time install of child, along with installCheck(), pre-populate any un-initialized elements 
-	dynamicPage(name: "main", title: "", uninstall: true, install: true){
+	Long parentId = app.getParentAppId()
+	String returnPath = parentId ? "/installedapp/configure/$parentId/mainPage" : "list"
+	dynamicPage(name: "main", title: "", uninstall: true, install: true, returnPath: returnPath) {
 		updateMyLabel(1)
 		displayHeader()
 		state.appInstalled = app.getInstallationState() // validate that the Done button has been clicked the first time
@@ -119,6 +124,19 @@ def main(){
       	        required: false,
       	        submitOnChange: true
       	}
+
+		section(menuHeader("Switch Timetable Migration")) {
+			String destinationId = existingMigratedTimetableId()
+			if (destinationId) {
+				paragraph "<a href='/installedapp/configure/$destinationId/main'>Review the new switch timetable</a>"
+				paragraph "The new timetable starts inactive. Verify its settings, then turn this schedule off and wait for any cycle to finish before enabling the new one."
+			} else {
+				if (state.switchMigrationFailed) {
+					paragraph "Could not finish the copy. Confirm the parent and unified child code are updated, then try again."
+				}
+				input "migrateSwitchTimetable", "button", title: "Copy to the unified timetable"
+			}
+		}
 
 		if (schEnable) {
 			section(menuHeader("Timetable Status & Logging")) {
@@ -470,7 +488,54 @@ String noButtonLink(String btnName, String linkText, color = "#1A77C9", font = "
 	"<div class='form-group'></div><div><div style='color:$color;font-size:$font'>$linkText</div></div>"
 }
 
+private String existingMigratedTimetableId() {
+	String destinationId = state.migratedTimetableId?.toString()
+	if (!destinationId) return null
+
+	Long parentId = app.getParentAppId()
+	def destination = parentId ? getChildAppsByParentId(parentId).find {
+		it.id.toString() == destinationId && it.name == "Sprinkler Valve Timetable"
+	} : null
+	if (destination != null) return destinationId
+
+	state.remove("migratedTimetableId")
+	return null
+}
+
+
+private void migrateSwitchTimetable() {
+	if (existingMigratedTimetableId()) return
+
+	String label = app.label?.split('<span ', 2)?.first()?.trim() ?: app.name
+	Map configuration = [
+		label          : label,
+		switchIds      : (settings.valves ?: []).collect { it.id.toString() },
+		assignments    : state.valves ?: [:],
+		localGroups    : state.dayGroup ?: [:],
+		masterGroups   : state.dayGroupMaster ?: [:],
+		month2month    : state.month2month ?: [:],
+		defaultSoilType: state.defaultSoilType,
+		rainSensor     : settings.rainEnableDevice,
+		infoEnable     : settings.infoEnable != false,
+		debugEnable    : settings.debugEnable == true,
+		debugTimeout   : settings.debugTimeout ?: "0"
+	]
+	try {
+		state.migratedTimetableId = parent.migrateSwitchTimetable(app.id.toString(), configuration)
+		state.switchMigrationFailed = !state.migratedTimetableId
+	} catch (Exception e) {
+		state.switchMigrationFailed = true
+		log.error "Could not copy the legacy switch timetable: ${e.message}"
+	}
+}
+
+
 void appButtonHandler(btn) {
+	if (btn == "migrateSwitchTimetable") {
+		migrateSwitchTimetable()
+		return
+	}
+
 	// only one button can be pressed, remove their states, since "btn" contains the only valid one.
 	state.remove("dayGroupBtn")
 	state.remove("dayGrpBtn")
@@ -590,6 +655,7 @@ def setOutdoorRain(aRainDevice, rainAttr) {
 
 
 def getScheduleWindows() {
+	if (state.migratedTimetableId && !settings.schEnable) return []
 	masterGroupMerge()
 	String baseLabel = app.label?.with {
 		def flag = '<span '
@@ -718,10 +784,16 @@ def reschedule() {		// midnight run to setup first schedule of the day.
 
 
 def scheduleNext() {
+	unschedule(schedHandler)
 	String myLabel = app.label
 	if (app.label.contains('<span ')) {
 		myLabel = app.label.substring(0, app.label.indexOf('<span '))
 	}
+	if (!schEnable) {
+		logWarn {"Schedule Paused for $myLabel."}
+		return
+	}
+
 	hasZero = state.dayGroupMerge.any { key, value -> value.any { it.value.toString() == "0" } } || state.valves?.isEmpty()
 	if (hasZero) {
 		logWarn {"Please set Time and Duration"}
@@ -738,11 +810,6 @@ def scheduleNext() {
 	timings = buildTimings(cronDay)
 	if (!timings) {
  		logWarn {"Nothing scheduled for $myLabel Today."}
-		return
-	}
-
-	if (!schEnable) {
-		logWarn {"Schedule Paused for $myLabel."}
 		return
 	}
 
@@ -780,6 +847,8 @@ def scheduleNext() {
 
 def schedHandler(data) {
 	unschedule(schedHandler)	// don't repeat this day after day.
+	if (!schEnable) return
+
 	String myLabel = app.label
 	if (app.label.contains('<span ')) {
 		myLabel = app.label.substring(0, app.label.indexOf('<span '))
